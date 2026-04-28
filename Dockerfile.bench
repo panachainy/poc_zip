@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1
+# ---------------------------------------------------------------------------
+# Dockerfile.bench — reproducible, resource-constrained benchmark environment
+#
+# Build:  docker build -f Dockerfile.bench -t poc-zip-bench .
+# Run:    docker run --rm --cpus="2" --memory="512m" poc-zip-bench
+#
+# Override target:
+#   docker run --rm --cpus="2" --memory="512m" poc-zip-bench make bench-level
+# ---------------------------------------------------------------------------
+
+# ── Stage 1: build & cache deps ─────────────────────────────────────────────
+FROM golang:1.23-alpine AS builder
+
+WORKDIR /app
+
+# Download deps first (layer-cached unless go.mod/go.sum change)
+COPY go.mod ./
+RUN go mod download
+
+# Copy source and pre-compile test binary so the run stage needs no compiler
+COPY . .
+RUN go test -c -o /bench.test .
+
+# ── Stage 2: minimal runtime image ──────────────────────────────────────────
+FROM alpine:3.20
+
+# Add ca-certs (needed by some net packages) and a non-root user
+RUN apk add --no-cache ca-certificates && \
+    addgroup -S bench && adduser -S bench -G bench
+
+WORKDIR /app
+COPY --from=builder /bench.test /app/bench.test
+
+# Writable scratch dir for temp files produced during benchmarks
+RUN chown -R bench:bench /app
+USER bench
+
+# ── Default: run the full benchmark suite ───────────────────────────────────
+# Flags:
+#   -test.bench       — pattern (all)
+#   -test.benchmem    — report allocs
+#   -test.count       — repetitions for stable numbers
+#   -test.benchtime   — minimum time per sub-benchmark
+#   -test.timeout     — hard cap so CI never hangs
+ENTRYPOINT ["/app/bench.test"]
+CMD [ \
+    "-test.bench=.", \
+    "-test.benchmem", \
+    "-test.count=3", \
+    "-test.benchtime=2s", \
+    "-test.timeout=10m", \
+    "-test.v" \
+]
